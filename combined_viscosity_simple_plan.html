@@ -1,0 +1,259 @@
+<h1 id="plan-combined-harmonic-biharmonic-viscosity-for-fesom2">Plan:
+Combined Harmonic + Biharmonic Viscosity for FESOM2</h1>
+<h2 id="problem">Problem</h2>
+<p>Pure biharmonic viscosity can cause spurious oscillations near sharp
+gradients.<br />
+Pure harmonic viscosity kills variability (too diffusive at all
+scales).<br />
+<strong>Proposed Solution:</strong> Combine both — harmonic controls
+large-scale noise, biharmonic provides scale-selective small-scale
+damping.</p>
+<hr />
+<h2 id="literature-cross-check">Literature Cross-Check</h2>
+<table>
+<colgroup>
+<col style="width: 21%" />
+<col style="width: 45%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Model</th>
+<th>Implementation</th>
+<th>Reference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ROMS</strong></td>
+<td><code>UV_VIS_C2S4</code> option calls both <code>uv3dmix2</code>
+(harmonic) AND <code>uv3dmix4</code> (biharmonic) sequentially</td>
+<td>Chassignet &amp; Garraffo (2001)</td>
+</tr>
+<tr>
+<td><strong>NEMO</strong></td>
+<td>Separate switches <code>ln_dynldf_lap</code> +
+<code>ln_dynldf_bilap</code> with coefficients <code>rn_ahm_0_lap</code>
+[m²/s] and <code>rn_ahm_0_blp</code> [m⁴/s]</td>
+<td>NEMO v4 documentation</td>
+</tr>
+<tr>
+<td><strong>MOM6</strong></td>
+<td>Combined Laplacian + biharmonic with Smagorinsky/Leith scaling;
+biharmonic computed by applying Laplacian twice</td>
+<td>Griffies &amp; Hallberg (2000)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Confirmed:</strong> Sequential application of harmonic then
+biharmonic is the standard approach.</p>
+<hr />
+<h2 id="implementation-steps">Implementation Steps</h2>
+<h3 id="step-1-add-harmonic-viscosity-subroutine">Step 1: Add Harmonic
+Viscosity Subroutine</h3>
+<p><strong>File:</strong> <code>src/oce_dyn.F90</code></p>
+<p>Add interface module <code>visc_filt_harmonic_interface</code> and
+subroutine <code>visc_filt_harmonic()</code> — single-pass Laplacian
+operator (simpler than biharmonic which applies twice):</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode fortran"><code class="sourceCode fortranfixed"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">SUBROUTINE</span> visc_filt_harmonic(dynamics, partit, mesh)</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">! Harmonic viscosity: single-pass Laplacian operator</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">! Apply: du/dt = nu * nabla^2(u)</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    </span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="co">! 1. Loop over edges</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">! 2. Compute velocity difference across edge</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">! 3. Multiply by viscosity coefficient and dt</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    <span class="co">! 4. Accumulate to UV_rhs</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    </span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    <span class="kw">DO</span> ed<span class="kw">=</span><span class="dv">1</span>, myDim_edge2D</span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>        <span class="kw">if</span>(myList_edge2D(ed)<span class="op">&gt;</span>edge2D_in) <span class="kw">cycle</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>        el <span class="kw">=</span> edge_tri(:,ed)</span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>        <span class="fu">len</span> <span class="kw">=</span> <span class="bu">sqrt</span>(<span class="fu">sum</span>(elem_area(el)))</span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>        </span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>        <span class="kw">DO</span> nz<span class="kw">=</span>nzmin, nzmax<span class="kw">-</span><span class="dv">1</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>            u1 <span class="kw">=</span> UV(<span class="dv">1</span>,nz,el(<span class="dv">1</span>)) <span class="kw">-</span> UV(<span class="dv">1</span>,nz,el(<span class="dv">2</span>))</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>            v1 <span class="kw">=</span> UV(<span class="dv">2</span>,nz,el(<span class="dv">1</span>)) <span class="kw">-</span> UV(<span class="dv">2</span>,nz,el(<span class="dv">2</span>))</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>            </span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a>            <span class="co">! Harmonic viscosity coefficient (flow-aware)</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>            vi <span class="kw">=</span> u1<span class="kw">*</span>u1 <span class="kw">+</span> v1<span class="kw">*</span>v1</span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>            nu <span class="kw">=</span> <span class="bu">max</span>(visc_gamma0_h, visc_gamma1_h<span class="kw">*</span><span class="bu">sqrt</span>(vi)) <span class="kw">*</span> <span class="fu">len</span> <span class="kw">*</span> dt</span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>            </span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>            update_u(nz) <span class="kw">=</span> <span class="kw">-</span>u1 <span class="kw">*</span> nu</span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>            update_v(nz) <span class="kw">=</span> <span class="kw">-</span>v1 <span class="kw">*</span> nu</span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>        <span class="kw">END DO</span></span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>        </span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a>        <span class="co">! Accumulate to UV_rhs (with proper locking)</span></span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a>        UV_rhs(:,nzmin:nzmax<span class="kw">-</span><span class="dv">1</span>,el(<span class="dv">1</span>)) <span class="kw">=</span> UV_rhs(:,...) <span class="kw">-</span> update<span class="kw">/</span>elem_area<span class="co">(el(1))</span></span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a>        UV_rhs(:,nzmin:nzmax<span class="kw">-</span><span class="dv">1</span>,el(<span class="dv">2</span>)) <span class="kw">=</span> UV_rhs(:,...) <span class="kw">+</span> update<span class="kw">/</span>elem_area<span class="co">(el(2))</span></span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a>    <span class="kw">END DO</span></span>
+<span id="cb1-31"><a href="#cb1-31" aria-hidden="true" tabindex="-1"></a><span class="kw">END SUBROUTINE</span></span></code></pre></div>
+<h3 id="step-2-add-new-viscosity-options">Step 2: Add New Viscosity
+Options</h3>
+<p><strong>File:</strong> <code>src/oce_dyn.F90</code></p>
+<p>Modify <code>viscosity_filter()</code> to add options 9 and 10:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode fortran"><code class="sourceCode fortranfixed"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">subroutine</span> viscosity_filter(option, dynamics, partit, mesh)</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">SELECT CASE</span> (option)</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>        <span class="co">! ... existing cases 5, 6, 7, 8 ...</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>        </span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>        <span class="kw">CASE</span> (<span class="dv">9</span>)   <span class="co">! Harmonic only</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>            <span class="kw">call</span> visc_filt_harmonic(dynamics, partit, mesh)</span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>            </span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>        <span class="kw">CASE</span> (<span class="dv">10</span>)  <span class="co">! Combined: harmonic + biharmonic</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>            <span class="kw">call</span> visc_filt_harmonic(dynamics, partit, mesh)</span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>            <span class="kw">call</span> visc_filt_bidiff(dynamics, partit, mesh)</span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>            </span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>        <span class="kw">CASE DEFAULT</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>            <span class="co">! error handling</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    <span class="kw">END SELECT</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a><span class="kw">end subroutine</span></span></code></pre></div>
+<h3 id="step-3-add-namelist-parameters">Step 3: Add Namelist
+Parameters</h3>
+<p><strong>File:</strong> <code>src/MOD_DYN.F90</code></p>
+<p>Add to <code>t_dyn</code> type definition:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode fortran"><code class="sourceCode fortranfixed"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">! harmonic viscosity coefficients for opt_visc=9 (harmonic only) and</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="co">! opt_visc=10 (combined harmonic + biharmonic)</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="dt">real(kind=WP)</span> <span class="dt">::</span> visc_gamma0_h <span class="kw">=</span> <span class="fl">0.005</span>   <span class="co">! background [m/s]</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="dt">real(kind=WP)</span> <span class="dt">::</span> visc_gamma1_h <span class="kw">=</span> <span class="fl">0.05</span>    <span class="co">! flow-aware [dimensionless]</span></span></code></pre></div>
+<p><strong>File:</strong> <code>src/oce_setup_step.F90</code></p>
+<p>Add to <code>dynamics_visc</code> namelist and assignment to dynamics
+type.</p>
+<p><strong>File:</strong> <code>config/namelist.dyn</code></p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode fortran"><code class="sourceCode fortranfixed"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">&amp;</span>dynamics_visc</span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>opt_visc <span class="kw">=</span> <span class="dv">10</span>         <span class="co">! 10 = combined harmonic + biharmonic</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="co">! Biharmonic coefficients (existing)</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>visc_gamma0      <span class="kw">=</span> <span class="fl">0.003</span>      <span class="co">! [m/s]</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>visc_gamma1      <span class="kw">=</span> <span class="fl">0.1</span>        <span class="co">! [dimensionless]</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>visc_gamma2      <span class="kw">=</span> <span class="fl">0.285</span>      <span class="co">! [s/m]</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a><span class="co">! Harmonic coefficients (NEW)</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>visc_gamma0_h    <span class="kw">=</span> <span class="fl">0.005</span>      <span class="co">! [m/s] - background harmonic viscosity</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>visc_gamma1_h    <span class="kw">=</span> <span class="fl">0.05</span>       <span class="co">! [dimensionless] - flow-aware scaling</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a><span class="kw">/</span></span></code></pre></div>
+<hr />
+<h2 id="summary-of-changes">Summary of Changes</h2>
+<table>
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 38%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+<th>Lines</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/oce_dyn.F90</code></td>
+<td>Add <code>visc_filt_harmonic_interface</code> module</td>
+<td>~15</td>
+</tr>
+<tr>
+<td><code>src/oce_dyn.F90</code></td>
+<td>Add <code>visc_filt_harmonic()</code> subroutine</td>
+<td>~85</td>
+</tr>
+<tr>
+<td><code>src/oce_dyn.F90</code></td>
+<td>Add cases 9, 10 to <code>viscosity_filter()</code></td>
+<td>~10</td>
+</tr>
+<tr>
+<td><code>src/MOD_DYN.F90</code></td>
+<td>Add <code>visc_gamma0_h</code>, <code>visc_gamma1_h</code> to
+type</td>
+<td>~6</td>
+</tr>
+<tr>
+<td><code>src/oce_setup_step.F90</code></td>
+<td>Add namelist reading and assignment</td>
+<td>~6</td>
+</tr>
+<tr>
+<td><code>config/namelist.dyn</code></td>
+<td>Add new parameters with documentation</td>
+<td>~10</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Total: ~130 lines of code</strong></p>
+<hr />
+<h2 id="usage">Usage</h2>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode fortran"><code class="sourceCode fortranfixed"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">! In namelist.dyn:</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="co">! Option 9: Harmonic viscosity only (less diffusive than old implementations)</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>opt_visc <span class="kw">=</span> <span class="dv">9</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>visc_gamma0_h <span class="kw">=</span> <span class="fl">0.005</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>visc_gamma1_h <span class="kw">=</span> <span class="fl">0.05</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a><span class="co">! Option 10: Combined (recommended for eddy-resolving)</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>opt_visc <span class="kw">=</span> <span class="dv">10</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>visc_gamma0   <span class="kw">=</span> <span class="fl">0.003</span>   <span class="co">! biharmonic background</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>visc_gamma1   <span class="kw">=</span> <span class="fl">0.1</span>     <span class="co">! biharmonic flow-aware</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>visc_gamma0_h <span class="kw">=</span> <span class="fl">0.005</span>   <span class="co">! harmonic background  </span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>visc_gamma1_h <span class="kw">=</span> <span class="fl">0.05</span>    <span class="co">! harmonic flow-aware</span></span></code></pre></div>
+<hr />
+<h2 id="tuning-guidelines">Tuning Guidelines</h2>
+<table>
+<colgroup>
+<col style="width: 17%" />
+<col style="width: 22%" />
+<col style="width: 22%" />
+<col style="width: 19%" />
+<col style="width: 19%" />
+</colgroup>
+<thead>
+<tr>
+<th>Resolution</th>
+<th>visc_gamma0_h</th>
+<th>visc_gamma1_h</th>
+<th>visc_gamma0</th>
+<th>visc_gamma1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1/4°</td>
+<td>0.01</td>
+<td>0.1</td>
+<td>0.005</td>
+<td>0.05</td>
+</tr>
+<tr>
+<td>1/10°</td>
+<td>0.005</td>
+<td>0.05</td>
+<td>0.01</td>
+<td>0.1</td>
+</tr>
+<tr>
+<td>1/20°</td>
+<td>0.002</td>
+<td>0.02</td>
+<td>0.01</td>
+<td>0.1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Rule of thumb:</strong> Harmonic coefficients ~50% of
+biharmonic to suppress oscillations without over-damping.</p>
+<hr />
+<h2 id="testing">Testing</h2>
+<ol type="1">
+<li>Run existing test case with <code>opt_visc = 7</code> (current
+biharmonic)</li>
+<li>Run same case with <code>opt_visc = 10</code> (combined)</li>
+<li>Compare:
+<ul>
+<li>Eddy kinetic energy (should be preserved)</li>
+<li>Velocity spectra (small scales damped, large scales preserved)</li>
+<li>Check for spurious oscillations near fronts</li>
+</ul></li>
+</ol>
